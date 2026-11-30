@@ -31,18 +31,33 @@ def check_in(username: str, password: str, timeout: int = 10):
             url = "https://of.swu.edu.cn/gateway/fighter-baida/api/form-instance/save"
             params = {"formId": formid, "isSubmitProcess": False}
             dormitory = get_dormitory(token, timeout)["data"]["columnList"]
+            # 兼容接口变化：老版返回 [坐标, qsqddd, qdbj] 三项，现版只返回 qsqddd/qdbj 两项且无经纬度
+            by_prop = {}
+            lat = lng = None
+            for col in dormitory:
+                if not isinstance(col, dict):
+                    continue
+                if col.get("prop"):
+                    by_prop[col["prop"]] = col.get("value")
+                if lat is None and col.get("latitude") is not None:
+                    lat, lng = col.get("latitude"), col.get("longitude")
+            qsqddd = by_prop.get("qsqddd") or "重庆市北碚区天生街道西南大学西南大学北碚校区"
+            qdbj = by_prop.get("qdbj") or "300米"
+            if lat is None:
+                # 兜底：西南大学北碚校区中心点
+                lat, lng = 29.8200, 106.4280
             payload = {
                 "id": id,
                 "formId": formid,
                 "tsrq": time.strftime("%Y-%m-%d"),
                 "xh": get_student_id(token),
                 "qdsj": ["21:00", "23:30"],
-                "qsqddd": dormitory[1]["value"],
-                "qdbj": dormitory[2]["value"],
+                "qsqddd": qsqddd,
+                "qdbj": qdbj,
                 "qddz": {
-                    "latitude": dormitory[0]["latitude"],
-                    "longitude": dormitory[0]["longitude"],
-                    "address": dormitory[1]["value"],
+                    "latitude": lat,
+                    "longitude": lng,
+                    "address": qsqddd,
                     "netType": "wifi",
                     "operatorType": "unknown",
                     "imei": "imei",
