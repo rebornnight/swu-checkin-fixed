@@ -1,68 +1,129 @@
 # swu-checkin-fixed
 
-西南大学钉钉（签到通）**自动签到脚本**：每天定时登录统一身份认证，自动完成今日签到任务。修复了 2026 年 4 月 SWU CAS 登录升级后原 [swu-checkin](https://github.com/Sorynthia/swu-checkin) 项目失效的问题。
+西南大学**每日查寝自动签到**脚本：定时登录 SWU 统一身份认证，自动定位并提交当日打卡。
 
-> ⚠️ 本项目仅供学习交流与技术研究，请勿用于违反校规校纪、法律法规的用途。使用本项目产生的一切后果由使用者自行承担，详见文末[免责声明](#免责声明)。
+修复了 2026 年 4 月 SWU CAS 登录升级（`uaaap` 联邦登录 + 动态密钥 + 验证码）后原 [swu-checkin](https://github.com/Sorynthia/swu-checkin) 项目失效的问题。
+
+> ⚠️ 本项目仅供**学习交流与技术研究**，请勿用于违反校规校纪、法律法规的用途。使用产生的一切后果由使用者自行承担，详见文末 [免责声明](#免责声明)。
+
+---
+
+## 目录
+
+- [功能特性](#功能特性)
+- [最近更新](#最近更新)
+- [与原项目的改进](#与原项目的改进)
+- [登录原理](#登录原理)
+- [快速开始](#快速开始)
+  - [方式一：本地运行](#方式一本地运行)
+  - [方式二：GitHub Actions + cron-job.org 定时签到](#方式二github-actions--cron-joborg-定时签到)
+- [验证码处理](#验证码处理)
+- [返回码](#返回码)
+- [常见问题](#常见问题)
+- [文件说明](#文件说明)
+- [项目来源](#项目来源)
+- [免责声明](#免责声明)
+
+---
 
 ## 功能特性
 
-- ✅ 自动登录 SWU 统一身份认证（[详见登录流程](#登录原理)）
-- ✅ 验证码自动识别（ddddocr OCR），无依赖时降级为手动输入
-- ✅ 自动查询今日签到任务并提交，无需人工操作
-- ✅ 自动提交宿舍定位（无视地理位置打卡），打卡时间段 21:00–23:30
-- ✅ 智能状态判断：已签到自动跳过、请假中不打卡
-- ✅ 定时自动运行：GitHub Actions + cron-job.org 外部触发，每天 21:30（北京时间）
-- ✅ 支持手动触发（workflow_dispatch）
+| 能力 | 说明 |
+|---|---|
+| 自动登录 | SWU 统一身份认证联邦登录（`of` → `uaaap` → `idm`）|
+| 验证码识别 | `ddddocr` 自动 OCR；未安装时降级为手动输入 |
+| 自动打卡 | 查询今日任务 → 自动填宿舍定位 → 提交签到 |
+| 打卡时段 | 21:00–23:30（代码内置 `qdsj = ["21:00", "23:30"]`）|
+| 幂等去重 | 今日已签到直接返回，重复触发无副作用 |
+| 定时触发 | GitHub Actions + cron-job.org 外部触发（比 Actions 自带 `schedule` 准时）|
+| 手动触发 | `workflow_dispatch`，Actions 页面一键运行 |
 
-## 与原项目的主要改进
+## 最近更新
+
+### 2026-11-30 · 修复 `getDormitory` 接口变更引发的崩溃
+
+学校接口返回结构发生变化：
+
+| | `columnList` 结构 |
+|---|---|
+| **旧版** | 3 项：`[坐标对象(含 latitude/longitude), qsqddd, qdbj]` |
+| **新版** | 2 项：`[{prop:"qsqddd", value:"..."}, {prop:"qdbj", value:"300米"}]`，**不再返回经纬度** |
+
+原代码硬编码下标 `dormitory[0]/[1]/[2]`，接口一变就直接 `IndexError: list index out of range`，导致 GitHub Actions 从 11-28 起连续失败。
+
+**修复方式**（[check_in.py](check_in.py)）：
+
+- 改为按 `prop` 字段名取值，不再依赖数组顺序与数量
+- 字段缺失时使用默认值
+- 接口不再返回坐标时，使用西南大学北碚校区中心坐标兜底（`29.8200, 106.4280`），实测可正常提交
+
+## 与原项目的改进
 
 | 问题 | 原项目 | 本修复 |
 |------|--------|--------|
 | 登录路径 | `of → idm` 直连，2026-04 起失效 | 增加 `uaaap.swu.edu.cn` 联邦登录中间层，带 `federalEnable=true` |
 | 加密密钥 | 硬编码密钥调用 `des()` | 从登录页**动态提取** `random` 值，用 `strEnc(data, random_key, '', '')` 3DES 加密 |
-| 验证码 | 不支持（升级前无验证码） | 集成 ddddocr 自动识别，降级为手动输入 |
-| Token 兑换 | 调 `callbackAuthorize` API（返回 412 反爬） | 将 uaaap 签发的 ST 转换为 CD code 格式，走正常 OAuth 回调流程 |
-| CI 部署 | 无 | GitHub Actions 定时任务（cron-job.org 外部触发） |
+| 验证码 | 不支持（升级前无验证码） | 集成 `ddddocr` 自动识别，降级为手动输入 |
+| Token 兑换 | 调 `callbackAuthorize` API（返回 412 反爬） | 将 uaaap 签发的 ST 转换为 CD code 格式，走正常 OAuth 回调 |
+| CI 部署 | 无 | GitHub Actions + cron-job.org 外部定时触发 |
+| 接口兼容 | 硬编码字段下标 | 按 `prop` 取值，接口改版不影响 |
 
 ## 登录原理
 
 2026-04 升级后的 SWU CAS 登录链为联邦登录（`uaaap` 中间层 + 动态密钥 + 验证码）：
 
 ```
-of.swu.edu.cn 获取 state
-  → uaaap.swu.edu.cn（带 federalEnable=true）→ 302 到 idm.swu.edu.cn 登录页
-  → 提取动态 random 密钥 / goto / SunQueryParamsString
-  → 获取验证码（ddddocr OCR 或手动输入）
-  → strEnc() 3DES 加密账号密码 → POST 登录
-  → 跟随重定向获取 uaaap 签发的 ST
-  → transform() 转换为 CD code 回调 of.swu.edu.cn
-  → exchange-token 换取 fighter-auth-token
+of.swu.edu.cn
+  └─ GET /cas/oauth/login/SWU_CAS2_FEDERAL → 获取 state（不跟随重定向）
+       ↓
+uaaap.swu.edu.cn
+  └─ 提取 service 参数
+  └─ 带 federalEnable=true 重新请求 → 302 到 idm.swu.edu.cn
+       ↓
+idm.swu.edu.cn 登录页
+  └─ 提取动态 random 密钥 / goto / SunQueryParamsString
+  └─ 获取验证码（ddddocr OCR 或手动输入）
+  └─ strEnc(user, random) / strEnc(pass, random) 3DES 加密
+  └─ POST /am/UI/Login
+       ↓
+跟随重定向 → 拿到 uaaap 签发的 ST
+  └─ transform(ST) → 生成 CD code
+  └─ GET /cas/oauth/callback/...?code=CD-xxx@@hxbeat&state=xxx
+       ↓
+获取最终 ST → GET exchange-token → fighter-auth-token
 ```
 
-## 使用方法
+拿到 `fighter-auth-token` 后即可调用打卡相关接口。
 
-### 方式一：本地运行（推荐先验证）
+## 快速开始
 
-#### 环境要求
+### 方式一：本地运行
 
-- Python 3.8+（建议 3.11，与 CI 环境一致）
+#### 1. 环境要求
+
+- Python 3.8+（CI 使用 3.11）
 - 依赖见 [`requirements.txt`](requirements.txt)：`requests` + `ddddocr`
-  - `ddddocr` 仅用于自动识别登录验证码；**不安装也可以运行**，会降级为手动输入验证码（见[验证码处理](#验证码处理)）
+  - `ddddocr` 只用于验证码识别，**不装也能跑**（会降级为手动输入）
 
-#### 安装依赖
+#### 2. 安装依赖
 
 ```bash
-# 建议创建虚拟环境
 python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate  # Linux / macOS
+```
 
+```bash
+.venv\Scripts\activate
+```
+
+```bash
 pip install -r requirements.txt
 ```
 
-#### 设置环境变量
+> macOS / Linux 用 `source .venv/bin/activate`
 
-学号（`SWU_USERNAME`）和密码（`SWU_PASSWORD`）**只能通过环境变量传入**，脚本不接收命令行参数：
+#### 3. 设置环境变量
+
+账号密码**只从环境变量读取**，不支持命令行参数：
 
 ```powershell
 # Windows PowerShell
@@ -76,102 +137,141 @@ export SWU_USERNAME="你的学号"
 export SWU_PASSWORD="你的密码"
 ```
 
-#### 运行签到
+#### 4. 运行签到
 
 ```bash
 python check_in.py
 ```
 
-程序打印签到结果（成功 / 已签到 / 暂无任务 / 账号错误等），对应含义见[返回码](#返回码)表。
+脚本会打印结果，含义见 [返回码](#返回码)。
 
-#### 只验证账号密码
-
-想先确认账号密码、验证码链路能通，不实际打卡：
+#### 只验证账号密码（不打卡）
 
 ```bash
 python -c "from verify import verify; print(verify('学号', '密码'))"
 ```
 
-`verify()` 完整走一遍登录链（不含 token 兑换与打卡）：成功返回登录响应对象，失败返回 `None`。
+`verify()` 会完整走一遍登录链（到 idm 登录成功为止，不兑换 token、不打卡）：成功返回响应对象，失败返回 `None`。
 
-### 方式二：GitHub Actions + cron-job.org 定时签到（推荐）
+### 方式二：GitHub Actions + cron-job.org 定时签到
 
-本仓库的 workflow **不再内置 `schedule` 定时**，原因：GitHub Actions 的 `schedule` 定时触发很不稳定（常延迟数十分钟甚至漏触发）。改用第三方 **cron-job.org** 每天准时调用 GitHub Actions API 触发 `workflow_dispatch`，免费且准时。
+> 为什么不用 GitHub 自带的 `schedule`？实测它的定时触发很不稳定（常延迟数十分钟甚至漏触发）。改用 cron-job.org 准时调用 GitHub API 触发 `workflow_dispatch`。
 
-> 免费额度：cron-job.org 免费计划提供每年 **10,000 次请求**（最小间隔 5 分钟）。本项目每天仅触发 1 次，一年约 365 次，远低于额度。
+#### Step 1 · 把仓库推到你的 GitHub
 
-**Step 1 — Fork / 推送仓库到你的 GitHub**
+Fork 本仓库，或新建自己的仓库后推送。
 
-**Step 2 — 配置 Secrets**
+#### Step 2 · 配置 Secrets
 
-仓库 `Settings → Secrets and variables → Actions → New repository secret`，添加两条：
+仓库 → `Settings` → `Secrets and variables` → `Actions` → `New repository secret`：
 
 | 名称 | 值 |
 |------|-----|
 | `SWU_USERNAME` | 学号 |
 | `SWU_PASSWORD` | 密码 |
 
-**Step 3 — 生成 Personal Access Token**
+#### Step 3 · 生成 Personal Access Token
 
-用于授权外部调用 Actions API，需勾选 **`workflow`** 权限（推荐使用 fine-grained token，仅授予本仓库）。
+用于让 cron-job.org 调用 GitHub Actions API。
 
-**Step 4 — 创建 cron-job.org 定时任务**
+推荐使用 **Fine-grained token**：
+
+1. https://github.com/settings/tokens → `Generate new token` → **Fine-grained tokens**
+2. Repository access → `Only select repositories` → 只选本仓库
+3. Permissions → Repository permissions → **Actions: Read and write**
+4. 有效期建议 90 天
+
+> ⚠️ 不要把 token 发到公开场合（截图、issue、群聊）。一旦泄露立刻到 https://github.com/settings/tokens 撤销重建。
+
+#### Step 4 · 创建 cron-job.org 任务
 
 在 [cron-job.org](https://cron-job.org) 新建任务：
 
-- **URL**：`https://api.github.com/repos/你的用户名/swu-checkin-fixed/actions/workflows/checkin.yml/dispatches`
-- **Method**：`POST`
-- **Headers**：
-  - `Authorization: Bearer 你的PAT`
-  - `Accept: application/vnd.github+json`
-  - `Content-Type: application/json`
-- **Body**：`{"ref":"main"}`
-- **频率**：**强烈建议设置多个触发时间错峰打卡**，推荐每天 `21:05`、`22:05`、`23:05`（北京时间）各触发一次，保证当天必打卡成功：
-  - 学校服务器在整点（如 21:00）常出现高并发，整点打卡容易失败；
-  - 实测晚 5 分钟打卡（`21:05` 等）可避开服务器高峰，成功率显著更高；
-  - 注意：无论是否打卡成功，钉钉都会发送一条打卡提醒——若正好卡在整点且打卡失败，就会收到失败提醒，因此**不推荐卡 `21:00` 整点打卡**；
-  - 多次触发不用担心重复打卡：脚本自带去重（返回码 `2` = 今日已签到，自动跳过），安全幂等。
-  - cron-job.org 默认使用 UTC 时间，需换算：北京时间 21:05/22:05/23:05 = UTC 13:05/14:05/15:05，即 cron 表达式 `05 13 * * *`、`05 14 * * *`、`05 15 * * *`；也可以在 cron-job.org 的时区设置中直接改为「Asia/Shanghai」再按北京时间填写。
+| 配置项 | 值 |
+|---|---|
+| **URL** | `https://api.github.com/repos/你的用户名/swu-checkin-fixed/actions/workflows/checkin.yml/dispatches` |
+| **请求方法** | `POST` |
+| **标头** | `Authorization: Bearer 你的PAT`<br>`Accept: application/vnd.github+json`<br>`Content-Type: application/json` |
+| **请求本体** | `{"ref":"main"}` |
+| **时区** | `Asia/Shanghai` |
 
-**Step 5 — 验证**
+**频率建议：每天 21:05、22:05、23:05 各触发一次（北京时间）**
 
-- 在 cron-job.org 点一次「Run」手动执行验证；或在 GitHub Actions 页面手动 `Run workflow`
-- 到 Actions 标签页查看运行日志，确认签到结果
+- 整点（21:00）学校服务器并发高，容易打卡失败
+- 错开 5 分钟成功率明显更高
+- 多次触发不怕重复：脚本幂等（返回码 `2` = 今日已签到，自动跳过）
 
-> 提示：每次触发/执行都会消耗 GitHub 免费额度；若 cron-job 触发失败，先检查 PAT 是否过期、权限是否足够。
+如果时区设成 UTC，需要换算：北京时间 21:05 / 22:05 / 23:05 = UTC 13:05 / 14:05 / 15:05。
+
+#### Step 5 · 验证
+
+推荐在 **GitHub Actions 页面**验证：
+
+- 打开仓库的 `Actions` 标签 → 查看最新运行日志
+- 或命令行：`gh run list -R 用户名/swu-checkin-fixed -L 5`
+
+> **关于 cron-job.org 的「测试运行」按钮**
+>
+> GitHub 的 `dispatches` 接口按规范返回 **204 No Content（空响应体）**，cron-job.org 的测试运行功能读不到内容，可能提示「无法验证您的测试运行请求」。**这不影响实际定时触发**——只要 Actions 里有新运行记录，就说明触发成功。
+>
+> 另外，GitHub 对**未认证**请求按 IP 限流 60 次/小时（带 token 是 5000 次/小时），用浏览器直接打开 API 地址会很快耗尽额度并返回 403，属正常现象。
 
 ## 验证码处理
 
 登录时自动从 `idm.swu.edu.cn` 获取验证码：
 
-- **已安装 ddddocr** → 自动 OCR 识别，无需人工干预；
-- **未安装 ddddocr**（ImportError）→ 验证码图片保存为当前目录 `captcha.png`，脚本提示你**手动输入**（直接输入图片上的字符回车即可）；
-- OCR 识别失败时按空验证码重试；若连续失败，检查网络能否正常访问 `idm.swu.edu.cn`。
+| 情况 | 行为 |
+|---|---|
+| 已安装 `ddddocr` | 自动 OCR 识别，无需人工干预 |
+| 未安装 `ddddocr`（ImportError）| 验证码保存为 `captcha.png`，脚本提示手动输入 |
+| OCR 识别失败 | 按空验证码重试；连续失败请检查能否访问 `idm.swu.edu.cn` |
 
-> 注意：代码已通过 `trust_env = False` 跳过系统代理，本地运行请**关闭 VPN / 代理**，否则可能 SSL 握手失败。
+> 代码已设置 `trust_env = False` 跳过系统代理环境变量。本地运行建议**关闭 VPN / 全局代理**，否则可能出现 SSL 握手失败。
 
 ## 返回码
 
 | 代码 | 含义 |
 |------|------|
-| 0 | 今日暂无签到任务 |
-| 1 | 签到成功 |
-| 2 | 今日已签到，无需重复 |
-| 3 | 账号或密码验证失败 |
-| 4 | 连接错误或请求超时 |
-| 5 | 请假中 |
+| `0` | 今日暂无签到任务 |
+| `1` | 签到成功 |
+| `2` | 今日已签到，无需重复 |
+| `3` | 账号或密码验证失败 |
+| `4` | 连接错误或请求超时 |
+| `5` | 请假中，请检查是否有打卡任务 |
 
-> 该表对应 `check_in()` 的返回值；直接运行 `python check_in.py` 时，脚本会把对应文案打印到控制台。
+> 对应 `check_in()` 的返回值；直接运行 `python check_in.py` 会打印对应文案。
 
-## 常见问题（FAQ）
+## 常见问题
 
-- **提示缺少账号密码** → 先设置 `SWU_USERNAME` / `SWU_PASSWORD` 环境变量再运行。
-- **返回码 3（账号或密码验证失败）** → 检查学号/密码是否正确、验证码是否识别错误。
-- **返回码 4（连接错误或超时）** → 本地先确认能正常访问 `of.swu.edu.cn` 且未开代理；GitHub Actions 场景多为美国服务器连不上校园网（见下条）。
-- **GitHub Actions 运行超时/连不上学校服务器** → GitHub 免费 Runner 在美国，访问 SWU 校园网可能超时。可改用阿里云·云效、腾讯云 CODING、Gitee Go 等国内 CI 平台，或本地+系统计划任务（Windows 任务计划程序 / crontab）方式运行。
-- **定时任务没触发** → 先确认 cron-job.org 的时区与频率设置；再检查 PAT 是否过期或缺少 `workflow` 权限。
-- **不想定时、只要手动** → 直接在 GitHub Actions 页面点 `Run workflow`，或本地运行 `python check_in.py`。
-- **打卡时段是多少？** → 代码内置为 21:00–23:30（`check_in.py` 中 `qdsj` 字段），与学院要求一致。
+**Q：提示缺少账号密码**
+先设置 `SWU_USERNAME` / `SWU_PASSWORD` 环境变量再运行。
+
+**Q：返回码 3（账号或密码验证失败）**
+检查学号密码是否正确；也可能是验证码识别错误，重跑一次通常能过。
+
+**Q：返回码 4（连接错误 / 超时）**
+本地先确认能访问 `of.swu.edu.cn` 且未开代理；GitHub Actions 场景多为美国 Runner 连不上校园网。
+
+**Q：Actions 在美国跑不动怎么办**
+改用国内 CI（阿里云·云效、腾讯云 CODING、Gitee Go），或本地 + 系统计划任务（Windows 任务计划程序 / crontab）。
+
+**Q：Actions 显示成功，但其实今天没打卡？**
+只要今天状态是「已签到」，脚本会提前返回（返回码 `2`），此时日志显示「今日已签到，无需重复操作」。这是正常逻辑，不代表真的执行了打卡。
+
+**Q：cron-job.org 点「测试运行」报「无法验证」**
+见 [Step 5](#step-5--验证) 的说明：GitHub 返回 204 空响应导致，**不影响定时触发**，以 Actions 运行记录为准。
+
+**Q：定时任务没触发**
+检查 cron-job.org 的时区与频率；确认 PAT 未过期、具备 `Actions: Read and write` 权限。
+
+**Q：只想手动，不要定时**
+在 Actions 页面点 `Run workflow`，或本地运行 `python check_in.py`。
+
+**Q：打卡时段是多少**
+代码内置 `21:00–23:30`（`check_in.py` 的 `qdsj` 字段）。
+
+**Q：`getDormitory` 又改结构了怎么办**
+代码已改为按 `prop` 字段名取值，字段缺失有默认值。若学校新增/重命名字段，只需在 `by_prop` 里补映射即可。
 
 ## 文件说明
 
@@ -182,18 +282,12 @@ python -c "from verify import verify; print(verify('学号', '密码'))"
 ├── des.py                   # 3DES 加密实现（strEnc），对应前端 JS 逻辑
 ├── requirements.txt         # Python 依赖（requests + ddddocr）
 └── .github/workflows/
-    └── checkin.yml          # GitHub Actions 手动/外部触发的签到任务
+    └── checkin.yml          # GitHub Actions 签到任务（workflow_dispatch）
 ```
 
 ## 项目来源
 
-本项目源自 [Sorynthia/swu-checkin](https://github.com/Sorynthia/swu-checkin) 的签到逻辑，由 [@rebornnight](https://github.com/rebornnight) 维护修复。
-
-## 赞赏支持
-
-如果这个脚本帮到了你，欢迎扫码支持一下～开发维护不易，你的鼓励是持续更新的动力 🤗
-
-<p align="center"><img src="assets/sponsor.jpg" width="220" alt="赞赏码"></p>
+签到逻辑源自 [Sorynthia/swu-checkin](https://github.com/Sorynthia/swu-checkin)，由 [@rebornnight](https://github.com/rebornnight) 维护修复。
 
 ## 免责声明
 
@@ -201,5 +295,5 @@ python -c "from verify import verify; print(verify('学号', '密码'))"
 2. 使用者应自行了解并遵守西南大学及当地关于考勤、签到的相关规定；使用本项目产生的一切后果（包括但不限于学校处分、账号封禁、数据泄露等）**由使用者自行承担**。
 3. 本项目涉及自动登录与打卡操作，请合理使用，不建议代替本人真实出勤行为。
 4. 作者不对因使用本项目而造成的任何直接或间接损失负责，亦不对第三方修改、二次分发后的版本负责。
-5. 作者**不负责本项目的后续维护与使用支持**；本项目按"现状"提供，如因学校系统升级、接口变更等导致失效，请使用者自行处理，作者不承担任何后续维护义务。
+5. 作者**不负责本项目的后续维护与使用支持**；本项目按「现状」提供，如因学校系统升级、接口变更等导致失效，请使用者自行处理。
 6. 使用本项目即视为同意以上条款；不同意请勿使用。
