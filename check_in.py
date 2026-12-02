@@ -34,6 +34,84 @@ def _vacation_enable(token, timeout):
     return 0 if code in (200, 1100) else 1
 
 
+# ── 签到坐标校验 ──────────────────────────────────────────────────
+# 学校的 verify 接口：上报一组坐标，返回 isArea（是否在签到范围内）和 tip（含距离）
+VERIFY_URL = "https://of.swu.edu.cn/gateway/fighter-baida/api/cqlc/verify"
+VERIFY_BUSINESS_KEY = "d7402bfaebf411f1b5760242ac130002"
+
+# 已知落在签到范围内的兜底坐标（西南大学北碚校区中心，实测 isArea=true）
+DEFAULT_LAT, DEFAULT_LNG = 29.8200, 106.4280
+
+
+def _build_map_data(address, lat, lng):
+    return {
+        "errorCode": 0,
+        "errorMessage": "",
+        "locationType": 5,
+        "accuracy": 30,
+        "latitude": lat,
+        "longitude": lng,
+        "province": "",
+        "city": "",
+        "district": "",
+        "road": "",
+        "address": address,
+        "netType": "wifi",
+        "operatorType": "unknown",
+        "imei": "imei",
+        "time": int(time.time() * 1000),
+        "provider": "lbs",
+        "isFromMock": False,
+        "isGpsEnabled": True,
+        "isWifiEnabled": True,
+        "isMobileEnabled": True,
+        "isOffset": True,
+        "cityAdCode": "023",
+        "districtAdCode": "500109",
+    }
+
+
+def _verify_location(token, address, lat, lng, timeout):
+    """调 cqlc/verify 校验坐标是否在签到范围内。返回 (isArea, tip)。"""
+    response = _session.post(
+        VERIFY_URL,
+        params={"businessKey": VERIFY_BUSINESS_KEY},
+        headers={"fighter-auth-token": token,
+                 "Content-Type": "application/json;charset=UTF-8"},
+        data=json.dumps({"mapData": _build_map_data(address, lat, lng)}),
+        timeout=timeout,
+    )
+    try:
+        payload = response.json()
+    except Exception:
+        return None, "验证接口返回无法解析"
+    if payload.get("code") == 401:
+        raise TokenExpired(payload.get("msg") or "登录信息失效")
+    data = payload.get("data") or {}
+    return data.get("isArea"), (data.get("tip") or "")
+
+
+def _pick_checkin_location(token, address, lat, lng, timeout):
+    """选一个通过 verify 的坐标；全部不通过时退回默认坐标。"""
+    candidates = [(lat, lng)]
+    if (DEFAULT_LAT, DEFAULT_LNG) != (lat, lng):
+        candidates.append((DEFAULT_LAT, DEFAULT_LNG))
+
+    for clat, clng in candidates:
+        try:
+            is_area, tip = _verify_location(token, address, clat, clng, timeout)
+        except NET_ERRORS:
+            print("  [坐标校验] 网络异常，跳过校验，直接用 (%.6f, %.6f)" % (clat, clng), flush=True)
+            return clat, clng
+        mark = "✅ 在范围内" if is_area else "⚠️ 不在范围内"
+        print("  [坐标校验] (%.6f, %.6f) %s %s" % (clat, clng, mark, tip), flush=True)
+        if is_area:
+            return clat, clng
+
+    print("  [坐标校验] ⚠️ 所有候选坐标都未通过，仍按 (%.6f, %.6f) 提交" % (lat, lng), flush=True)
+    return lat, lng
+
+
 def _checkin_post(token, timeout):
     """提交今日签到。网络异常会向上抛出，由外层重试。"""
     transition_today = get_transition_today(token, timeout)
@@ -64,7 +142,10 @@ def _checkin_post(token, timeout):
     qdbj = by_prop.get("qdbj") or "300米"
     if lat is None:
         # 兜底：西南大学北碚校区中心点
-        lat, lng = 29.8200, 106.4280
+        lat, lng = DEFAULT_LAT, DEFAULT_LNG
+
+    # 提交前用 verify 接口校验坐标是否落在签到范围内
+    lat, lng = _pick_checkin_location(token, qsqddd, lat, lng, timeout)
 
     payload = {
         "id": pk,
