@@ -1,23 +1,46 @@
 # swu-checkin-fixed
 
-西南大学**每日查寝自动签到**脚本：定时登录 SWU 统一身份认证，自动定位并提交当日打卡。
-
-修复了 2026 年 4 月 SWU CAS 登录升级（`uaaap` 联邦登录 + 动态密钥 + 验证码）后原 [swu-checkin](https://github.com/Sorynthia/swu-checkin) 项目失效的问题。
+西南大学**每日查寝自动签到**脚本：自动提交当日宿舍打卡，定时任务跑在 GitHub Actions 上。
 
 > ⚠️ 本项目仅供**学习交流与技术研究**，请勿用于违反校规校纪、法律法规的用途。使用产生的一切后果由使用者自行承担，详见文末 [免责声明](#免责声明)。
 
 ---
 
+## 🔴 重要变更（2026-12-02）
+
+**学校的统一身份认证（西大 2.0 认证）登录链路已失效**，账号密码方式暂时无法使用：
+
+```
+of.swu.edu.cn 生成的 redirect_uri 带 :443
+        ↓
+uaaap.swu.edu.cn 拒绝 → 「未认证授权的服务」
+```
+
+表现为：`verify()` 能通过（idm 登录正常），但拿不到 `fighter-auth-token`，打卡流程走不完。
+
+**因此本项目改为：扫码获取 token → 用 token 直接打卡（完全跳过登录）。**
+
+| 方案 | 状态 |
+|---|---|
+| ❌ 账号密码（原统一认证）| 学校侧故障，暂不可用 |
+| ✅ **扫码获取 token** | **当前唯一可用方案** |
+| ✅ 扫码登录 | 钉钉扫 of.swu.edu.cn 的二维码 |
+
+> 学校修好登录后，删除 `SWU_TOKEN` 即可自动回退到账号密码方式，**代码不用改**。
+
+---
+
 ## 目录
 
+- [重要变更](#-重要变更2026-12-02)
 - [功能特性](#功能特性)
 - [最近更新](#最近更新)
-- [与原项目的改进](#与原项目的改进)
-- [登录原理](#登录原理)
+- [工作原理](#工作原理)
 - [快速开始](#快速开始)
-  - [方式一：本地运行](#方式一本地运行)
+  - [方式一：扫码获取 token 后打卡（推荐）](#方式一扫码获取-token-后打卡推荐)
   - [方式二：GitHub Actions + cron-job.org 定时签到](#方式二github-actions--cron-joborg-定时签到)
-- [验证码处理](#验证码处理)
+  - [方式三：账号密码方式（学校修复后可用）](#方式三账号密码方式学校修复后可用)
+- [Fork 复用时必须修改的地方](#-fork--复用时必须修改的地方)
 - [返回码](#返回码)
 - [常见问题](#常见问题)
 - [文件说明](#文件说明)
@@ -30,15 +53,24 @@
 
 | 能力 | 说明 |
 |---|---|
-| 自动登录 | SWU 统一身份认证联邦登录（`of` → `uaaap` → `idm`）|
-| 验证码识别 | `ddddocr` 自动 OCR；未安装时降级为手动输入 |
 | 自动打卡 | 查询今日任务 → 自动填宿舍定位 → 提交签到 |
 | 打卡时段 | 21:00–23:30（代码内置 `qdsj = ["21:00", "23:30"]`）|
+| **Token 打卡** | 用 `fighter-auth-token` 直接打卡，**跳过登录** |
 | 幂等去重 | 今日已签到直接返回，重复触发无副作用 |
 | 定时触发 | GitHub Actions + cron-job.org 外部触发（比 Actions 自带 `schedule` 准时）|
 | 手动触发 | `workflow_dispatch`，Actions 页面一键运行 |
+| 接口兼容 | 按 `prop` 字段名取值，学校接口改版不影响 |
 
 ## 最近更新
+
+### 2026-12-02 · 统一认证失效，改为扫码获取 token
+
+学校统一认证（西大 2.0 认证）登录链故障后，新增 **token 打卡**能力：
+
+- 支持环境变量 `SWU_TOKEN` / Secret `SWU_TOKEN`
+- 有 token 时**完全跳过登录**，直接查任务、提交打卡
+- token 失效时返回码 `6`，提示重新扫码
+- 新增辅助工具 `get_token_from_browser.py`（扫码后自动读取 token）
 
 ### 2026-11-30 · 修复 `getDormitory` 接口变更引发的崩溃
 
@@ -49,109 +81,89 @@
 | **旧版** | 3 项：`[坐标对象(含 latitude/longitude), qsqddd, qdbj]` |
 | **新版** | 2 项：`[{prop:"qsqddd", value:"..."}, {prop:"qdbj", value:"300米"}]`，**不再返回经纬度** |
 
-原代码硬编码下标 `dormitory[0]/[1]/[2]`，接口一变就直接 `IndexError: list index out of range`，导致 GitHub Actions 从 11-28 起连续失败。
+原代码硬编码下标 `dormitory[0]/[1]/[2]`，接口一变就直接 `IndexError: list index out of range`。
 
-**修复方式**（[check_in.py](check_in.py)）：
+**修复方式**：按 `prop` 字段名取值；字段缺失用默认值；坐标缺失时用北碚校区中心点 `29.8200, 106.4280` 兜底。
 
-- 改为按 `prop` 字段名取值，不再依赖数组顺序与数量
-- 字段缺失时使用默认值
-- 接口不再返回坐标时，使用西南大学北碚校区中心坐标兜底（`29.8200, 106.4280`），实测可正常提交
+## 工作原理
 
-## 与原项目的改进
-
-| 问题 | 原项目 | 本修复 |
-|------|--------|--------|
-| 登录路径 | `of → idm` 直连，2026-04 起失效 | 增加 `uaaap.swu.edu.cn` 联邦登录中间层，带 `federalEnable=true` |
-| 加密密钥 | 硬编码密钥调用 `des()` | 从登录页**动态提取** `random` 值，用 `strEnc(data, random_key, '', '')` 3DES 加密 |
-| 验证码 | 不支持（升级前无验证码） | 集成 `ddddocr` 自动识别，降级为手动输入 |
-| Token 兑换 | 调 `callbackAuthorize` API（返回 412 反爬） | 将 uaaap 签发的 ST 转换为 CD code 格式，走正常 OAuth 回调 |
-| CI 部署 | 无 | GitHub Actions + cron-job.org 外部定时触发 |
-| 接口兼容 | 硬编码字段下标 | 按 `prop` 取值，接口改版不影响 |
-
-## 登录原理
-
-2026-04 升级后的 SWU CAS 登录链为联邦登录（`uaaap` 中间层 + 动态密钥 + 验证码）：
+### 当前方案（token 打卡）
 
 ```
-of.swu.edu.cn
-  └─ GET /cas/oauth/login/SWU_CAS2_FEDERAL → 获取 state（不跟随重定向）
-       ↓
-uaaap.swu.edu.cn
-  └─ 提取 service 参数
-  └─ 带 federalEnable=true 重新请求 → 302 到 idm.swu.edu.cn
-       ↓
-idm.swu.edu.cn 登录页
-  └─ 提取动态 random 密钥 / goto / SunQueryParamsString
-  └─ 获取验证码（ddddocr OCR 或手动输入）
-  └─ strEnc(user, random) / strEnc(pass, random) 3DES 加密
-  └─ POST /am/UI/Login
-       ↓
-跟随重定向 → 拿到 uaaap 签发的 ST
-  └─ transform(ST) → 生成 CD code
-  └─ GET /cas/oauth/callback/...?code=CD-xxx@@hxbeat&state=xxx
-       ↓
-获取最终 ST → GET exchange-token → fighter-auth-token
+钉钉扫码登录 of.swu.edu.cn
+        ↓
+浏览器 localStorage 得到 access_token（即 fighter-auth-token）
+        ↓
+配置到 GitHub Secret: SWU_TOKEN
+        ↓
+GitHub Actions 每天定时执行
+        ↓
+跳过登录 → 查今日任务 → 自动填定位 → 提交打卡
 ```
 
-拿到 `fighter-auth-token` 后即可调用打卡相关接口。
+### 旧方案（账号密码，学校修复后可用）
+
+```
+of.swu.edu.cn → 获取 state
+  → uaaap.swu.edu.cn（带 federalEnable=true）→ 302 到 idm.swu.edu.cn
+  → 提取动态 random 密钥 / goto / SunQueryParamsString
+  → 获取验证码（ddddocr OCR）
+  → strEnc() 3DES 加密账号密码 → POST 登录
+  → 跟随重定向获取 uaaap 签发的 ST
+  → exchange-token 换取 fighter-auth-token
+```
 
 ## 快速开始
 
-### 方式一：本地运行
+### 方式一：扫码获取 token 后打卡（推荐）
 
-#### 1. 环境要求
+#### 1. 获取 token
 
-- Python 3.8+（CI 使用 3.11）
-- 依赖见 [`requirements.txt`](requirements.txt)：`requests` + `ddddocr`
-  - `ddddocr` 只用于验证码识别，**不装也能跑**（会降级为手动输入）
+**方法 A：手动复制（通用）**
 
-#### 2. 安装依赖
+1. 浏览器打开 https://of.swu.edu.cn
+2. 点「登录」→ 用**钉钉扫码**
+3. 登录成功后按 `F12` → `Application`（应用）
+4. 左侧 `Local Storage` → `https://of.swu.edu.cn`
+5. 找到 key **`access_token`**，复制它的值（16 位字符）
 
-```bash
-python -m venv .venv
-```
-
-```bash
-.venv\Scripts\activate
-```
+**方法 B：用仓库自带脚本（自动读取）**
 
 ```bash
-pip install -r requirements.txt
+python get_token_from_browser.py
 ```
 
-> macOS / Linux 用 `source .venv/bin/activate`
+脚本会启动一个独立 Chrome，你扫码后它自动从 localStorage 读取 token，并直接打卡。
 
-#### 3. 设置环境变量
+> Windows 用户也可以双击 `get_token.bat`（需先按下方说明改好里面的 Python 路径）
 
-账号密码**只从环境变量读取**，不支持命令行参数：
+#### 2. 本地打卡
 
 ```powershell
 # Windows PowerShell
-$env:SWU_USERNAME = "你的学号"
-$env:SWU_PASSWORD = "你的密码"
+$env:SWU_TOKEN = "你复制的token"
 ```
 
 ```bash
 # Linux / macOS
-export SWU_USERNAME="你的学号"
-export SWU_PASSWORD="你的密码"
+export SWU_TOKEN="你复制的token"
 ```
-
-#### 4. 运行签到
 
 ```bash
 python check_in.py
 ```
 
-脚本会打印结果，含义见 [返回码](#返回码)。
-
-#### 只验证账号密码（不打卡）
+#### 3. 配成 GitHub Secret（云端自动打卡）
 
 ```bash
-python -c "from verify import verify; print(verify('学号', '密码'))"
+gh secret set SWU_TOKEN -R 你的用户名/swu-checkin-fixed -b "你的token"
 ```
 
-`verify()` 会完整走一遍登录链（到 idm 登录成功为止，不兑换 token、不打卡）：成功返回响应对象，失败返回 `None`。
+或在仓库网页：`Settings → Secrets and variables → Actions → New repository secret`，名称填 `SWU_TOKEN`。
+
+配好后 Actions 每天会自动用这个 token 打卡，详见[方式二](#方式二github-actions--cron-joborg-定时签到)。
+
+> **token 有效期**由学校服务器控制（通常几天到几周）。失效后日志会显示「登录凭证已失效」，重新扫码获取并更新 Secret 即可。
 
 ### 方式二：GitHub Actions + cron-job.org 定时签到
 
@@ -165,10 +177,13 @@ Fork 本仓库，或新建自己的仓库后推送。
 
 仓库 → `Settings` → `Secrets and variables` → `Actions` → `New repository secret`：
 
-| 名称 | 值 |
-|------|-----|
-| `SWU_USERNAME` | 学号 |
-| `SWU_PASSWORD` | 密码 |
+| 名称 | 值 | 说明 |
+|------|-----|------|
+| `SWU_TOKEN` | 16 位 token | **当前推荐**，扫码获取 |
+| `SWU_USERNAME` | 学号 | 备用，学校修复后可用 |
+| `SWU_PASSWORD` | 密码 | 备用，学校修复后可用 |
+
+> 只要配置了 `SWU_TOKEN`，脚本就会优先使用它并跳过登录。
 
 #### Step 3 · 生成 Personal Access Token
 
@@ -197,8 +212,7 @@ Fork 本仓库，或新建自己的仓库后推送。
 
 **频率建议：每天 21:05、22:05、23:05 各触发一次（北京时间）**
 
-- 整点（21:00）学校服务器并发高，容易打卡失败
-- 错开 5 分钟成功率明显更高
+- 整点（21:00）学校服务器并发高，容易打卡失败，错开几分钟成功率更高
 - 多次触发不怕重复：脚本幂等（返回码 `2` = 今日已签到，自动跳过）
 
 如果时区设成 UTC，需要换算：北京时间 21:05 / 22:05 / 23:05 = UTC 13:05 / 14:05 / 15:05。
@@ -208,7 +222,14 @@ Fork 本仓库，或新建自己的仓库后推送。
 推荐在 **GitHub Actions 页面**验证：
 
 - 打开仓库的 `Actions` 标签 → 查看最新运行日志
-- 或命令行：`gh run list -R 用户名/swu-checkin-fixed -L 5`
+- 或命令行：`gh run list -R 你的用户名/swu-checkin-fixed -L 5`
+
+成功时日志显示：
+
+```
+已从环境变量读取登录凭证（SWU_TOKEN），跳过登录。
+签到成功。
+```
 
 > **关于 cron-job.org 的「测试运行」按钮**
 >
@@ -216,40 +237,67 @@ Fork 本仓库，或新建自己的仓库后推送。
 >
 > 另外，GitHub 对**未认证**请求按 IP 限流 60 次/小时（带 token 是 5000 次/小时），用浏览器直接打开 API 地址会很快耗尽额度并返回 403，属正常现象。
 
-### 方式三：Token 方式（学校登录故障时的备用方案）
+### 方式三：账号密码方式（学校修复后可用）
 
-如果学校的统一身份认证（西大 2.0 认证）临时故障、账号密码登录走不通，可以直接用 `fighter-auth-token` 打卡，**完全跳过登录**。
+> 当前学校统一认证故障，此方式暂不可用。修复后删除 `SWU_TOKEN` Secret 即可自动回退。
 
-#### 1. 获取 token
+#### 环境要求
 
-在浏览器里手动登录 https://of.swu.edu.cn （用钉钉扫码），然后：
+- Python 3.8+（CI 使用 3.11）
+- 依赖见 [`requirements.txt`](requirements.txt)：`requests` + `ddddocr`
 
-1. 按 `F12` → `Application`（应用）→ `Local Storage` → `https://of.swu.edu.cn`
-2. 找到 key **`access_token`**，复制它的值（16 位字符）
-
-也可以运行仓库自带的辅助脚本（会打开一个独立浏览器，扫码后自动读取）：
+#### 安装依赖
 
 ```bash
-python get_token_from_browser.py
+python -m venv .venv
 ```
-
-#### 2. 配置成 Secret
 
 ```bash
-gh secret set SWU_TOKEN -R 你的用户名/swu-checkin-fixed -b "你的token"
+.venv\Scripts\activate
 ```
 
-或者在仓库网页：`Settings → Secrets and variables → Actions → New repository secret`，名称填 `SWU_TOKEN`。
+```bash
+pip install -r requirements.txt
+```
 
-#### 3. 运行
+> macOS / Linux 用 `source .venv/bin/activate`
 
-脚本会**优先使用 `SWU_TOKEN`**，存在时直接跳过登录：
+#### 设置环境变量
+
+```powershell
+$env:SWU_USERNAME = "你的学号"
+$env:SWU_PASSWORD = "你的密码"
+```
+
+```bash
+export SWU_USERNAME="你的学号"
+export SWU_PASSWORD="你的密码"
+```
+
+#### 运行
 
 ```bash
 python check_in.py
 ```
 
-> token 有效期由学校服务器控制（通常几天到几周），失效后日志会显示「登录凭证已失效」，重新获取并更新 Secret 即可。
+#### 只验证账号密码（不打卡）
+
+```bash
+python -c "from verify import verify; print(verify('学号', '密码'))"
+```
+
+`verify()` 只走到 idm 登录成功为止（不换 token、不打卡）：成功返回响应对象，失败返回 `None`。
+
+> 注意：**`verify()` 通过 ≠ 能打卡**。统一认证可能正常，但换取 token 的环节故障（2026-12 就是这个情况）。
+
+#### 检查学校登录是否恢复
+
+```bash
+python check_login_status.py
+```
+
+- 退出码 `0` = 联邦登录已恢复
+- 退出码 `1` = 学校仍未修复
 
 ---
 
@@ -258,23 +306,11 @@ python check_in.py
 | 位置 | 改成什么 |
 |---|---|
 | cron-job.org 任务里的 URL | `https://api.github.com/repos/你的用户名/swu-checkin-fixed/...` |
-| GitHub Secrets | `SWU_USERNAME` / `SWU_PASSWORD`（账号密码方式）<br>或 `SWU_TOKEN`（token 方式）|
+| GitHub Secrets | `SWU_TOKEN`（推荐）<br>或 `SWU_USERNAME` / `SWU_PASSWORD` |
 | 命令行里的 `-R` 参数 | `你的用户名/swu-checkin-fixed` |
-| 本地辅助脚本 `get_token.bat` / `run_checkin.bat` | 里面的 **Python 路径** 和 **仓库名** |
+| 本地辅助脚本 `get_token.bat` / `run_checkin.bat` | 里面的 **Python 路径** |
 
 > 本文档示例里出现的 `rebornnight` 是作者账号，**复用时请换成你自己的 GitHub 用户名**。
-
-## 验证码处理
-
-登录时自动从 `idm.swu.edu.cn` 获取验证码：
-
-| 情况 | 行为 |
-|---|---|
-| 已安装 `ddddocr` | 自动 OCR 识别，无需人工干预 |
-| 未安装 `ddddocr`（ImportError）| 验证码保存为 `captcha.png`，脚本提示手动输入 |
-| OCR 识别失败 | 按空验证码重试；连续失败请检查能否访问 `idm.swu.edu.cn` |
-
-> 代码已设置 `trust_env = False` 跳过系统代理环境变量。本地运行建议**关闭 VPN / 全局代理**，否则可能出现 SSL 握手失败。
 
 ## 返回码
 
@@ -286,25 +322,30 @@ python check_in.py
 | `3` | 账号或密码验证失败 |
 | `4` | 连接错误或请求超时 |
 | `5` | 请假中，请检查是否有打卡任务 |
+| `6` | 登录凭证（token）已失效，请重新扫码获取 |
 
 > 对应 `check_in()` 的返回值；直接运行 `python check_in.py` 会打印对应文案。
 
 ## 常见问题
 
-**Q：提示缺少账号密码**
-先设置 `SWU_USERNAME` / `SWU_PASSWORD` 环境变量再运行。
+**Q：日志显示「今日暂无签到任务」**
+还没到打卡时段（21:00–23:30），学校尚未生成当日任务。到点后再跑即可。
 
-**Q：返回码 3（账号或密码验证失败）**
-检查学号密码是否正确；也可能是验证码识别错误，重跑一次通常能过。
+**Q：返回码 6 / 「登录凭证已失效」**
+token 过期了。重新扫码获取新 token，然后更新 Secret：
+`gh secret set SWU_TOKEN -R 你的用户名/swu-checkin-fixed -b "新token"`
+
+**Q：账号密码明明是对的，为什么打卡失败？**
+2026-12 学校统一认证改了配置（`redirect_uri` 带 `:443` 被拒），密码登录链断了。这正是改用 token 的原因。
+
+**Q：为什么不能全自动（不用扫码）？**
+扫码登录走的是钉钉授权，必须手机确认。学校把密码登录修好后可以恢复到全自动。
 
 **Q：返回码 4（连接错误 / 超时）**
 本地先确认能访问 `of.swu.edu.cn` 且未开代理；GitHub Actions 场景多为美国 Runner 连不上校园网。
 
-**Q：Actions 在美国跑不动怎么办**
-改用国内 CI（阿里云·云效、腾讯云 CODING、Gitee Go），或本地 + 系统计划任务（Windows 任务计划程序 / crontab）。
-
 **Q：Actions 显示成功，但其实今天没打卡？**
-只要今天状态是「已签到」，脚本会提前返回（返回码 `2`），此时日志显示「今日已签到，无需重复操作」。这是正常逻辑，不代表真的执行了打卡。
+只要今天状态是「已签到」，脚本会提前返回（返回码 `2`），日志显示「今日已签到，无需重复操作」。这是正常逻辑。
 
 **Q：cron-job.org 点「测试运行」报「无法验证」**
 见 [Step 5](#step-5--验证) 的说明：GitHub 返回 204 空响应导致，**不影响定时触发**，以 Actions 运行记录为准。
@@ -312,25 +353,26 @@ python check_in.py
 **Q：定时任务没触发**
 检查 cron-job.org 的时区与频率；确认 PAT 未过期、具备 `Actions: Read and write` 权限。
 
-**Q：只想手动，不要定时**
-在 Actions 页面点 `Run workflow`，或本地运行 `python check_in.py`。
-
-**Q：打卡时段是多少**
-代码内置 `21:00–23:30`（`check_in.py` 的 `qdsj` 字段）。
-
 **Q：`getDormitory` 又改结构了怎么办**
 代码已改为按 `prop` 字段名取值，字段缺失有默认值。若学校新增/重命名字段，只需在 `by_prop` 里补映射即可。
+
+**Q：想回退到旧版本**
+可以（`git revert` / `git reset`），但旧版本依赖账号密码登录，**现在跑不通**，不建议回退。
 
 ## 文件说明
 
 ```
-├── check_in.py              # 主入口：签到主逻辑 + 返回码映射
-├── get_info.py              # 登录链（uaaap→federal→idm）+ token 兑换 + 信息查询
-├── verify.py                # 仅验证账号密码（登录链同上，不换 token）
-├── des.py                   # 3DES 加密实现（strEnc），对应前端 JS 逻辑
-├── requirements.txt         # Python 依赖（requests + ddddocr）
+├── check_in.py                 # 主入口：签到主逻辑 + 返回码映射
+├── get_info.py                 # 登录链（uaaap→federal→idm）+ token 兑换 + 信息查询
+├── verify.py                   # 仅验证账号密码（登录链同上，不换 token）
+├── des.py                      # 3DES 加密实现（strEnc），对应前端 JS 逻辑
+├── get_token_from_browser.py   # 扫码后自动读取 token（CDP 接管浏览器）
+├── check_login_status.py       # 检测学校登录是否恢复
+├── get_token.bat               # Windows：一键扫码取 token
+├── run_checkin.bat             # Windows：本地一键打卡（读 SWU_TOKEN）
+├── requirements.txt            # Python 依赖（requests + ddddocr）
 └── .github/workflows/
-    └── checkin.yml          # GitHub Actions 签到任务（workflow_dispatch）
+    └── checkin.yml             # GitHub Actions 签到任务（workflow_dispatch）
 ```
 
 ## 项目来源
