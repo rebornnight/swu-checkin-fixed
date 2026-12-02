@@ -37,7 +37,7 @@ uaaap.swu.edu.cn 拒绝 → 「未认证授权的服务」
 - [最近更新](#最近更新)
 - [工作原理](#工作原理)
 - [快速开始](#快速开始)
-  - [方式一：扫码获取 token 后打卡（推荐）](#方式一扫码获取-token-后打卡推荐)
+  - [方式一：双击 .bat 一键打卡（Windows 推荐）](#方式一双击-bat-一键打卡windows-推荐)
   - [方式二：GitHub Actions + cron-job.org 定时签到](#方式二github-actions--cron-joborg-定时签到)
   - [方式三：账号密码方式（学校修复后可用）](#方式三账号密码方式学校修复后可用)
 - [Fork 复用时必须修改的地方](#-fork--复用时必须修改的地方)
@@ -115,55 +115,53 @@ of.swu.edu.cn → 获取 state
 
 ## 快速开始
 
-### 方式一：扫码获取 token 后打卡（推荐）
+### 方式一：双击 .bat 一键打卡（Windows 推荐）
 
-#### 1. 获取 token
+#### 首次使用：双击 `get_token.bat`
 
-**方法 A：手动复制（通用）**
-
-1. 浏览器打开 https://of.swu.edu.cn
-2. 点「登录」→ 用**钉钉扫码**
-3. 登录成功后按 `F12` → `Application`（应用）
-4. 左侧 `Local Storage` → `https://of.swu.edu.cn`
-5. 找到 key **`access_token`**，复制它的值（16 位字符）
-
-**方法 B：用仓库自带脚本（自动读取）**
-
-```bash
-python get_token_from_browser.py
+```
+双击 get_token.bat
+   ↓
+自动弹出 Chrome，打开 of.swu.edu.cn
+   ↓
+你点「登录」→ 钉钉扫码
+   ↓
+自动读取 token → 保存到 .token_cache → 直接打卡
 ```
 
-脚本会启动一个独立 Chrome，你扫码后它自动从 localStorage 读取 token，并直接打卡。
+看到 `签到成功。` 就完成了。
 
-> Windows 用户也可以双击 `get_token.bat`（需先按下方说明改好里面的 Python 路径）
+> 如果显示「今日暂无签到任务」，说明还没到打卡时段（21:00–23:30），到点后双击 `run_checkin.bat` 即可。
 
-#### 2. 本地打卡
+#### 以后每天：双击 `run_checkin.bat`
 
-```powershell
-# Windows PowerShell
-$env:SWU_TOKEN = "你复制的token"
-```
+直接用上次保存的 token 打卡，**不用再扫码**。
 
-```bash
-# Linux / macOS
-export SWU_TOKEN="你复制的token"
-```
+#### 云端全自动（配一次，永久自动）
 
-```bash
-python check_in.py
-```
-
-#### 3. 配成 GitHub Secret（云端自动打卡）
+把 token 配成 GitHub Secret，交给 Actions 每天自动跑：
 
 ```bash
 gh secret set SWU_TOKEN -R 你的用户名/swu-checkin-fixed -b "你的token"
 ```
 
-或在仓库网页：`Settings → Secrets and variables → Actions → New repository secret`，名称填 `SWU_TOKEN`。
+或网页：`Settings → Secrets and variables → Actions → New repository secret`，名称填 `SWU_TOKEN`。
 
-配好后 Actions 每天会自动用这个 token 打卡，详见[方式二](#方式二github-actions--cron-joborg-定时签到)。
+详见[方式二](#方式二github-actions--cron-joborg-定时签到)。
 
-> **token 有效期**由学校服务器控制（通常几天到几周）。失效后日志会显示「登录凭证已失效」，重新扫码获取并更新 Secret 即可。
+#### 非 Windows / 想手动复制 token
+
+1. 浏览器打开 https://of.swu.edu.cn，点「登录」→ 钉钉扫码
+2. 按 `F12` → `Application`（应用）→ `Local Storage` → `https://of.swu.edu.cn`
+3. 找 key **`access_token`**，复制它的值（16 位字符）
+4. 设置环境变量后运行：
+
+```powershell
+$env:SWU_TOKEN = "你复制的token"
+python check_in.py
+```
+
+> **token 有效期**由学校服务器控制（通常几天到几周）。失效后日志会显示「登录凭证已失效」，重新双击 `get_token.bat` 扫码即可。
 
 ### 方式二：GitHub Actions + cron-job.org 定时签到
 
@@ -368,12 +366,14 @@ token 过期了。重新扫码获取新 token，然后更新 Secret：
 ├── des.py                      # 3DES 加密实现（strEnc），对应前端 JS 逻辑
 ├── get_token_from_browser.py   # 扫码后自动读取 token（CDP 接管浏览器）
 ├── check_login_status.py       # 检测学校登录是否恢复
-├── get_token.bat               # Windows：一键扫码取 token
-├── run_checkin.bat             # Windows：本地一键打卡（读 SWU_TOKEN）
+├── get_token.bat               # Windows：双击 → 扫码取 token → 自动打卡
+├── run_checkin.bat             # Windows：双击 → 用已有 token 打卡
 ├── requirements.txt            # Python 依赖（requests + ddddocr）
 └── .github/workflows/
     └── checkin.yml             # GitHub Actions 签到任务（workflow_dispatch）
 ```
+
+> Windows 用户只需要两个 `.bat`：首次双击 `get_token.bat` 扫码，之后每天双击 `run_checkin.bat`。
 
 ## 项目来源
 
