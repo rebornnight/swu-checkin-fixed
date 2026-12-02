@@ -25,4 +25,5 @@ jobs:
         env:
           SWU_USERNAME: ${{ secrets.SWU_USERNAME }}
           SWU_PASSWORD: ${{ secrets.SWU_PASSWORD }}
+          SWU_TOKEN: ${{ secrets.SWU_TOKEN }}
         run: python check_in.py

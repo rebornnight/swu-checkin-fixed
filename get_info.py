@@ -5,6 +5,18 @@ import urllib.parse
 from io import BytesIO
 from des import strEnc
 
+# of.swu.edu.cn 联邦登录入口（不跟随重定向时，Location 里带 state）
+START_URL = (
+    "https://of.swu.edu.cn/cas/oauth/login/SWU_CAS2_FEDERAL?service="
+    "https%3A%2F%2Fof.swu.edu.cn%2Fgateway%2Ffighter-middle%2Fapi%2Fintegrate%2Fuaap"
+    "%2Fcas%2Fresolve-cas-return%3Fnext%3Dhttps%253A%252F%252Fof.swu.edu.cn%252F%2523"
+    "%252FcasLogin%253Ffrom%253D%25252FappCenter"
+)
+
+# 解码后的 service 参数：2026-12 起 uaaap 的 oauth2.0/authorize 不可用，
+# 需要直接用该 service 构造 /cas/login 请求
+SERVICE = urllib.parse.parse_qs(urllib.parse.urlparse(START_URL).query)["service"][0]
+
 # 全局 session，跳过系统代理
 _session = requests.Session()
 _session.trust_env = False
@@ -59,23 +71,14 @@ def get_token(username: str, password: str, timeout=10):
     base_url = "https://idm.swu.edu.cn"
 
     # Step 1: of.swu.edu.cn → 获取 state（不跟随重定向）
-    response = session.get(
-        "https://of.swu.edu.cn/cas/oauth/login/SWU_CAS2_FEDERAL?service="
-        "https%3A%2F%2Fof.swu.edu.cn%2Fgateway%2Ffighter-middle%2Fapi%2Fintegrate%2Fuaap"
-        "%2Fcas%2Fresolve-cas-return%3Fnext%3Dhttps%253A%252F%252Fof.swu.edu.cn%252F%2523"
-        "%252FcasLogin%253Ffrom%253D%25252FappCenter",
-        allow_redirects=False, timeout=timeout
-    )
+    response = session.get(START_URL, allow_redirects=False, timeout=timeout)
     state = urllib.parse.unquote(urllib.parse.unquote(response.headers['Location'])).split("state=")[1][0:32]
 
-    # Step 2: 跟随到 uaaap，提取 service 参数
-    response = session.get(response.headers['Location'], allow_redirects=False, timeout=timeout)
-    response = session.get(response.headers['Location'], allow_redirects=True, timeout=timeout)
-    service = urllib.parse.parse_qs(urllib.parse.urlparse(response.url).query)['service'][0]
-
-    # Step 3: 重新请求 uaaap 带 federalEnable=true → 302 到 idm
+    # Step 2: 2026-12 起 uaaap 的 /cas/oauth2.0/authorize 会返回「未认证授权的服务」错误页，
+    #         改为直接用 service 构造 /cas/login 请求，带 federalEnable=true → 302 到 idm
     response = session.get(
-        f"https://uaaap.swu.edu.cn/cas/login?service={urllib.parse.quote(service)}&federalEnable=true",
+        f"https://uaaap.swu.edu.cn/cas/login?service={urllib.parse.quote(SERVICE, safe='')}"
+        "&federalEnable=true",
         allow_redirects=False, timeout=timeout
     )
     response = session.get(response.headers['Location'], allow_redirects=True, timeout=timeout)

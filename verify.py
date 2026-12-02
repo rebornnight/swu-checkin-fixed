@@ -2,6 +2,7 @@ import re
 import requests
 import urllib.parse
 from des import strEnc
+from get_info import SERVICE
 
 
 def _solve_captcha(session, base_url, timeout):
@@ -28,19 +29,12 @@ def verify(username, password, timeout=10):
     session.trust_env = False
     base_url = "https://idm.swu.edu.cn"
 
-    # Step 1: 跟随到 uaaap 登录页
+    # Step 1: 直接请求 uaaap /cas/login 进入登录页
+    # （2026-12 起 of.swu.edu.cn → uaaap oauth2.0/authorize 会返回「未认证授权的服务」错误页，
+    #   因此改用解码好的 service 直接构造请求）
     response = session.get(
-        "https://of.swu.edu.cn/cas/oauth/login/SWU_CAS2_FEDERAL?service="
-        "https%3A%2F%2Fof.swu.edu.cn%2Fgateway%2Ffighter-middle%2Fapi%2Fintegrate%2Fuaap"
-        "%2Fcas%2Fresolve-cas-return%3Fnext%3Dhttps%253A%252F%252Fof.swu.edu.cn%252F%2523"
-        "%252FcasLogin%253Ffrom%253D%25252FappCenter",
-        allow_redirects=True, timeout=timeout
-    )
-    service = urllib.parse.parse_qs(urllib.parse.urlparse(response.url).query)['service'][0]
-
-    # Step 2: federalEnable → idm 登录页
-    response = session.get(
-        f"https://uaaap.swu.edu.cn/cas/login?service={urllib.parse.quote(service)}&federalEnable=true",
+        f"https://uaaap.swu.edu.cn/cas/login?service={urllib.parse.quote(SERVICE, safe='')}"
+        "&federalEnable=true",
         allow_redirects=False, timeout=timeout
     )
     response = session.get(response.headers['Location'], allow_redirects=True, timeout=timeout)

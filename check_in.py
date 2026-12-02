@@ -1,118 +1,182 @@
-import time
-import os
 import json
+import os
+import time
+
 import requests
-from get_info import get_token, get_student_id, get_dormitory, get_transition_today
+
+from get_info import get_dormitory, get_student_id, get_token, get_transition_today
 from verify import verify
 
 _session = requests.Session()
 _session.trust_env = False
 
+# 网络类异常（GitHub Runner 在美国，访问 SWU 容易超时/断连）
+NET_ERRORS = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
 
-def check_in(username: str, password: str, timeout: int = 10):
-    def vacation_enable(token, timeout):
-        headers = {"fighter-auth-token": token}
-        url = 'https://of.swu.edu.cn/gateway/fighter-baida/api/flow-ext/start-process-instance-by-key'
-        params = {'processDefinitionKey': 'XSQJXJ'}
-        response = _session.post(headers=headers, params=params, json={}, url=url, timeout=timeout)
-        if response.json()["code"] == 200 or response.json()["code"] == 1100:
-            return 0
-        else:
-            return 1
+DEFAULT_TIMEOUT = 20   # 秒，原为 10，跨境访问容易不够
+DEFAULT_RETRIES = 3    # 网络错误自动重试次数
 
-    def checkin_post(token, timeout):
-        try:
-            transition_today = get_transition_today(token)
-            if transition_today is None:
-                return None
-            formid = transition_today["formId"]
-            id = transition_today["id"]
-            headers = {"fighter-auth-token": token, "Content-Type": "application/json;charset=UTF-8"}
-            url = "https://of.swu.edu.cn/gateway/fighter-baida/api/form-instance/save"
-            params = {"formId": formid, "isSubmitProcess": False}
-            dormitory = get_dormitory(token, timeout)["data"]["columnList"]
-            # 兼容接口变化：老版返回 [坐标, qsqddd, qdbj] 三项，现版只返回 qsqddd/qdbj 两项且无经纬度
-            by_prop = {}
-            lat = lng = None
-            for col in dormitory:
-                if not isinstance(col, dict):
-                    continue
-                if col.get("prop"):
-                    by_prop[col["prop"]] = col.get("value")
-                if lat is None and col.get("latitude") is not None:
-                    lat, lng = col.get("latitude"), col.get("longitude")
-            qsqddd = by_prop.get("qsqddd") or "重庆市北碚区天生街道西南大学西南大学北碚校区"
-            qdbj = by_prop.get("qdbj") or "300米"
-            if lat is None:
-                # 兜底：西南大学北碚校区中心点
-                lat, lng = 29.8200, 106.4280
-            payload = {
-                "id": id,
-                "formId": formid,
-                "tsrq": time.strftime("%Y-%m-%d"),
-                "xh": get_student_id(token),
-                "qdsj": ["21:00", "23:30"],
-                "qsqddd": qsqddd,
-                "qdbj": qdbj,
-                "qddz": {
-                    "latitude": lat,
-                    "longitude": lng,
-                    "address": qsqddd,
-                    "netType": "wifi",
-                    "operatorType": "unknown",
-                    "imei": "imei",
-                    "time": int(time.time() * 1000),
-                    "provider": "lbs",
-                    "isFromMock": False,
-                    "isGpsEnabled": True,
-                    "isWifiEnabled": True,
-                    "isMobileEnabled": False,
-                    "isOffset": True,
-                    "cityAdCode": "023",
-                    "districtAdCode": "500109",
-                    "isArea": True,
-                    "tip": "当前在签到范围内"
-                }
-            }
-            response = _session.post(url, headers=headers, params=params, data=json.dumps(payload), timeout=timeout).json()["data"]
-            return response
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-            return 4
 
-    if not verify(username, password, timeout):
-        return 3
-    token = get_token(username, password, timeout)
-    if vacation_enable(token, timeout):
-        return 5
+class TokenExpired(Exception):
+    """fighter-auth-token 失效（接口返回 code=401）。"""
+
+
+def _vacation_enable(token, timeout):
+    """查询是否请假中。网络异常会向上抛出，由 check_in 的重试机制处理。"""
+    headers = {"fighter-auth-token": token}
+    url = 'https://of.swu.edu.cn/gateway/fighter-baida/api/flow-ext/start-process-instance-by-key'
+    params = {'processDefinitionKey': 'XSQJXJ'}
+    response = _session.post(headers=headers, params=params, json={}, url=url, timeout=timeout)
+    body = response.json()
+    code = body.get("code")
+    if code == 401:
+        raise TokenExpired(body.get("msg") or "登录信息失效")
+    return 0 if code in (200, 1100) else 1
+
+
+def _checkin_post(token, timeout):
+    """提交今日签到。网络异常会向上抛出，由外层重试。"""
     transition_today = get_transition_today(token, timeout)
+    if transition_today is None:
+        return None
+
+    formid = transition_today["formId"]
+    pk = transition_today["id"]
+
+    headers = {"fighter-auth-token": token, "Content-Type": "application/json;charset=UTF-8"}
+    url = "https://of.swu.edu.cn/gateway/fighter-baida/api/form-instance/save"
+    params = {"formId": formid, "isSubmitProcess": False}
+
+    dormitory = get_dormitory(token, timeout)["data"]["columnList"]
+
+    # 兼容接口变化：老版返回 [坐标, qsqddd, qdbj] 三项，现版只返回 qsqddd/qdbj 两项且无经纬度
+    by_prop = {}
+    lat = lng = None
+    for col in dormitory:
+        if not isinstance(col, dict):
+            continue
+        if col.get("prop"):
+            by_prop[col["prop"]] = col.get("value")
+        if lat is None and col.get("latitude") is not None:
+            lat, lng = col.get("latitude"), col.get("longitude")
+
+    qsqddd = by_prop.get("qsqddd") or "重庆市北碚区天生街道西南大学西南大学北碚校区"
+    qdbj = by_prop.get("qdbj") or "300米"
+    if lat is None:
+        # 兜底：西南大学北碚校区中心点
+        lat, lng = 29.8200, 106.4280
+
+    payload = {
+        "id": pk,
+        "formId": formid,
+        "tsrq": time.strftime("%Y-%m-%d"),
+        "xh": get_student_id(token, timeout),
+        "qdsj": ["21:00", "23:30"],
+        "qsqddd": qsqddd,
+        "qdbj": qdbj,
+        "qddz": {
+            "latitude": lat,
+            "longitude": lng,
+            "address": qsqddd,
+            "netType": "wifi",
+            "operatorType": "unknown",
+            "imei": "imei",
+            "time": int(time.time() * 1000),
+            "provider": "lbs",
+            "isFromMock": False,
+            "isGpsEnabled": True,
+            "isWifiEnabled": True,
+            "isMobileEnabled": False,
+            "isOffset": True,
+            "cityAdCode": "023",
+            "districtAdCode": "500109",
+            "isArea": True,
+            "tip": "当前在签到范围内"
+        }
+    }
+    return _session.post(url, headers=headers, params=params,
+                         data=json.dumps(payload), timeout=timeout).json()["data"]
+
+
+def _check_in_once(username, password, timeout):
+    """执行一次完整签到流程（不含重试）。"""
+    # 验证码 OCR 偶发识别错误 → 失败重试一次，避免误判为密码错误
+    logged_in = False
+    for _ in range(2):
+        if verify(username, password, timeout):
+            logged_in = True
+            break
+    if not logged_in:
+        return 3
+
+    token = get_token(username, password, timeout)
+
+    return _check_in_with_token(token, timeout)
+
+
+def _check_in_with_token(token, timeout):
+    """用已有的 fighter-auth-token 直接打卡（跳过登录，用于学校登录故障期）。"""
+    try:
+        if _vacation_enable(token, timeout):
+            return 5
+        transition_today = get_transition_today(token, timeout)
+    except TokenExpired:
+        return 6
+    except (TypeError, KeyError, IndexError):
+        # data 为 null 说明 token 无效/已过期
+        return 6
+
     if not transition_today:
         return 0
-    if transition_today["qdzt"] == "已签到":
+    if transition_today.get("qdzt") == "已签到":
         return 2
-    post_result = checkin_post(token, timeout)
-    if post_result == 4:
-        return 4
+
+    _checkin_post(token, timeout)
     return 1
+
+
+def check_in(username=None, password=None, timeout: int = DEFAULT_TIMEOUT,
+             retries: int = DEFAULT_RETRIES, token=None):
+    """执行签到，网络异常时自动重试。
+
+    传入 token 时跳过登录，直接用该 token 打卡。
+    返回码：0 无任务 / 1 成功 / 2 已签到 / 3 账号错误 / 4 网络错误 / 5 请假中 / 6 token 失效
+    """
+    for attempt in range(1, retries + 1):
+        try:
+            if token:
+                return _check_in_with_token(token, timeout)
+            return _check_in_once(username, password, timeout)
+        except NET_ERRORS as exc:
+            print("[重试 %d/%d] 网络错误：%s" % (attempt, retries, type(exc).__name__), flush=True)
+            if attempt < retries:
+                time.sleep(3 * attempt)
+    return 4
 
 
 if __name__ == "__main__":
     print("开始执行签到...")
     user = os.getenv("SWU_USERNAME", "").strip()
     pwd = os.getenv("SWU_PASSWORD", "").strip()
+    token = os.getenv("SWU_TOKEN", "").strip()
 
-    if not user or not pwd:
-        print("缺少账号密码，请设置 SWU_USERNAME/SWU_PASSWORD。")
+    if token:
+        print("已从环境变量读取登录凭证（SWU_TOKEN），跳过登录。")
+        result = check_in(token=token)
+    elif user and pwd:
+        print("已从环境变量读取账号密码。")
+        result = check_in(user, pwd)
+    else:
+        print("缺少登录信息：请设置 SWU_TOKEN，或同时设置 SWU_USERNAME / SWU_PASSWORD。")
         raise SystemExit(1)
 
-    print("已从环境变量读取账号信息。")
-
-    result = check_in(user, pwd)
     message_map = {
         0: "今日暂无签到任务。",
         1: "签到成功。",
         2: "今日已签到，无需重复操作。",
         3: "账号或密码验证失败，请检查后重试。",
         4: "连接错误或请求超时，请稍后重试。",
-        5: "请假中，请检查是否有打卡任务。"
+        5: "请假中，请检查是否有打卡任务。",
+        6: "登录凭证已失效，请重新扫码获取 fighter-auth-token。",
     }
     print(message_map.get(result))
