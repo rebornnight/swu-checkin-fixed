@@ -216,6 +216,54 @@ Fork 本仓库，或新建自己的仓库后推送。
 >
 > 另外，GitHub 对**未认证**请求按 IP 限流 60 次/小时（带 token 是 5000 次/小时），用浏览器直接打开 API 地址会很快耗尽额度并返回 403，属正常现象。
 
+### 方式三：Token 方式（学校登录故障时的备用方案）
+
+如果学校的统一身份认证（西大 2.0 认证）临时故障、账号密码登录走不通，可以直接用 `fighter-auth-token` 打卡，**完全跳过登录**。
+
+#### 1. 获取 token
+
+在浏览器里手动登录 https://of.swu.edu.cn （用钉钉扫码），然后：
+
+1. 按 `F12` → `Application`（应用）→ `Local Storage` → `https://of.swu.edu.cn`
+2. 找到 key **`access_token`**，复制它的值（16 位字符）
+
+也可以运行仓库自带的辅助脚本（会打开一个独立浏览器，扫码后自动读取）：
+
+```bash
+python get_token_from_browser.py
+```
+
+#### 2. 配置成 Secret
+
+```bash
+gh secret set SWU_TOKEN -R 你的用户名/swu-checkin-fixed -b "你的token"
+```
+
+或者在仓库网页：`Settings → Secrets and variables → Actions → New repository secret`，名称填 `SWU_TOKEN`。
+
+#### 3. 运行
+
+脚本会**优先使用 `SWU_TOKEN`**，存在时直接跳过登录：
+
+```bash
+python check_in.py
+```
+
+> token 有效期由学校服务器控制（通常几天到几周），失效后日志会显示「登录凭证已失效」，重新获取并更新 Secret 即可。
+
+---
+
+## 📌 Fork / 复用时必须修改的地方
+
+| 位置 | 改成什么 |
+|---|---|
+| cron-job.org 任务里的 URL | `https://api.github.com/repos/你的用户名/swu-checkin-fixed/...` |
+| GitHub Secrets | `SWU_USERNAME` / `SWU_PASSWORD`（账号密码方式）<br>或 `SWU_TOKEN`（token 方式）|
+| 命令行里的 `-R` 参数 | `你的用户名/swu-checkin-fixed` |
+| 本地辅助脚本 `get_token.bat` / `run_checkin.bat` | 里面的 **Python 路径** 和 **仓库名** |
+
+> 本文档示例里出现的 `rebornnight` 是作者账号，**复用时请换成你自己的 GitHub 用户名**。
+
 ## 验证码处理
 
 登录时自动从 `idm.swu.edu.cn` 获取验证码：

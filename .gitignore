@@ -10,3 +10,4 @@ captcha.png
 # 登录凭证缓存（含 token，禁止提交）
 .token_cache
 run_checkin.bat
+get_token.bat
