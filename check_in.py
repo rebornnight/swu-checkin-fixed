@@ -216,23 +216,39 @@ def _check_in_with_token(token, timeout):
     return 1
 
 
-def check_in(username=None, password=None, timeout: int = DEFAULT_TIMEOUT,
-             retries: int = DEFAULT_RETRIES, token=None):
-    """执行签到，网络异常时自动重试。
-
-    传入 token 时跳过登录，直接用该 token 打卡。
-    返回码：0 无任务 / 1 成功 / 2 已签到 / 3 账号错误 / 4 网络错误 / 5 请假中 / 6 token 失效
-    """
+def _with_retries(func, timeout, retries):
+    """跑一次 func(timeout)，网络异常自动重试。"""
     for attempt in range(1, retries + 1):
         try:
-            if token:
-                return _check_in_with_token(token, timeout)
-            return _check_in_once(username, password, timeout)
+            return func(timeout)
         except NET_ERRORS as exc:
             print("[重试 %d/%d] 网络错误：%s" % (attempt, retries, type(exc).__name__), flush=True)
             if attempt < retries:
                 time.sleep(3 * attempt)
     return 4
+
+
+def check_in(username=None, password=None, timeout: int = DEFAULT_TIMEOUT,
+             retries: int = DEFAULT_RETRIES, token=None):
+    """执行签到，网络异常时自动重试。
+
+    **优先用账号密码登录**（学校恢复后更可靠、不会过期）；
+    登录失败且提供了 token 时，自动回退到 token 打卡。
+
+    返回码：0 无任务 / 1 成功 / 2 已签到 / 3 账号错误 / 4 网络错误 / 5 请假中 / 6 token 失效
+    """
+    if username and password:
+        result = _with_retries(lambda t: _check_in_once(username, password, t), timeout, retries)
+        if result != 3:
+            return result
+        if not token:
+            return 3
+        print("  账号密码登录失败，改用 token 打卡…", flush=True)
+
+    if token:
+        return _with_retries(lambda t: _check_in_with_token(token, t), timeout, retries)
+
+    return 3
 
 
 if __name__ == "__main__":
@@ -241,14 +257,16 @@ if __name__ == "__main__":
     pwd = os.getenv("SWU_PASSWORD", "").strip()
     token = os.getenv("SWU_TOKEN", "").strip()
 
-    if token:
-        print("已从环境变量读取登录凭证（SWU_TOKEN），跳过登录。")
-        result = check_in(token=token)
-    elif user and pwd:
+    if user and pwd:
         print("已从环境变量读取账号密码。")
-        result = check_in(user, pwd)
+        if token:
+            print("（已配置 SWU_TOKEN，登录失败时会自动回退使用）")
+        result = check_in(user, pwd, token=token)
+    elif token:
+        print("只有 SWU_TOKEN，使用 token 打卡（跳过登录）。")
+        result = check_in(token=token)
     else:
-        print("缺少登录信息：请设置 SWU_TOKEN，或同时设置 SWU_USERNAME / SWU_PASSWORD。")
+        print("缺少登录信息：请设置 SWU_USERNAME / SWU_PASSWORD，或 SWU_TOKEN。")
         raise SystemExit(1)
 
     message_map = {
@@ -261,3 +279,7 @@ if __name__ == "__main__":
         6: "登录凭证已失效，请重新扫码获取 fighter-auth-token。",
     }
     print(message_map.get(result))
+
+    # 真正的失败让 Actions 变红，避免"绿色但没打卡"
+    if result in (3, 4, 6):
+        raise SystemExit(1)
